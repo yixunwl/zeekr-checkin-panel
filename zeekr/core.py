@@ -110,6 +110,17 @@ def _task_done(t):
         return False
 
 
+def _find_praise_task(tasks):
+    """找「每周点赞帖子」任务：先精确匹配名称，接口改名时按「点赞」关键词兜底。"""
+    for t in tasks or []:
+        if t.get("name") == TASK_PRAISE:
+            return t
+    for t in tasks or []:
+        if "点赞" in str(t.get("name") or ""):
+            return t
+    return None
+
+
 def resolve_steps(raw, rng=None):
     """步数解析：off/0 → 0；15000-25000 → 区间随机；18000 → 固定；否则 15000~25000。"""
     text = str(raw or "").strip()
@@ -462,21 +473,44 @@ class ZeekrCheckin:
         self.log("❌ 社区点赞失败: " + str(data.get("msg") or json.dumps(data, ensure_ascii=False)), "err")
         return None
 
-    def like_square_post(self):
-        target = None
+    def like_square_post(self, exclude=None):
+        """在社区广场挑一条可点赞的帖子。
+
+        跳过：已点过赞的、自己发的、exclude 里排除的；点赞失败自动换下一条。
+        成功返回该帖，没有可点目标返回 None。
+        """
+        skip = {str(x) for x in (exclude or []) if x}
+        tried = []
         for page in (1, 2, 3):
             listing = self.get(API["squareList"] + "?pageNo=%d&pageSize=20&sort=0" % page)
             items = (listing.get("data") or {}).get("list") or []
-            for it in items:
-                if it and it.get("isFabulous") == 0 and it.get("id") and it.get("accountId"):
-                    target = it
-                    break
-            if target or not items:
+            if not items:
                 break
-        if not target:
-            self.log("⚠️ 广场列表里没有可点赞的帖子（前三页都点过了）", "warn")
-            return None
-        return self.like_post(target)
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                if it.get("isFabulous") not in (0, None):
+                    continue
+                if not it.get("id") or not it.get("accountId"):
+                    continue
+                pid = str(it.get("id"))
+                if pid in skip or pid in tried:
+                    continue
+                if self.account_id and str(it.get("accountId")) == str(self.account_id):
+                    continue  # 自己发的帖子不点
+                tried.append(pid)
+                if self.like_post(it):
+                    return it
+        if not tried:
+            self.log("⚠️ 广场前三页没有可点赞的帖子（都已点过或都是自己的）", "warn")
+        else:
+            self.log("⚠️ 广场点赞连续失败（试了 %d 条）" % len(tried), "warn")
+        return None
+
+    def _praise_done(self):
+        """重新拉任务列表，确认点赞任务是否已达标。"""
+        task = _find_praise_task(self.get_tasks())
+        return _task_done(task) if task else False
 
     def do_tasks(self):
         tasks = self.get_tasks()
@@ -484,14 +518,42 @@ class ZeekrCheckin:
             self.log("⚠️ 未取到任务列表（跳过做任务）", "warn")
             return tasks
         article = self.read_article(tasks)
-        weekly = next((t for t in tasks if t.get("name") == TASK_PRAISE), None)
-        if not self.force_like and _task_done(weekly):
-            self.log("👍 每周点赞帖子: 本周已完成，跳过", "dim")
-        else:
+        praise = _find_praise_task(tasks)
+
+        if praise is None:
+            # 任务列表里没有点赞任务时，顺手把文章点了即可
             if article and article.get("isFabulous") == 0 and article.get("id") and article.get("accountId"):
                 self.like_post(article)
-            else:
-                self.like_square_post()
+            return tasks
+
+        if not self.force_like and _task_done(praise):
+            self.log("👍 每周点赞帖子: 本周已完成，跳过", "dim")
+            return tasks
+
+        done = False
+        exclude = set()
+        for attempt in range(2):
+            target = self.like_square_post(exclude=exclude)
+            if not target:
+                break
+            exclude.add(str(target.get("id")))
+            _sleep(1200 if attempt == 0 else 1800)
+            if self._praise_done():
+                done = True
+                break
+            if attempt == 0:
+                self.log("⚠️ 已点赞但任务进度未更新，换一条帖子再试", "warn")
+
+        if not done and article and article.get("isFabulous") == 0 and article.get("id") and article.get("accountId"):
+            # 广场没有可点目标时兜底：给今日任务文章点个赞
+            if self.like_post(article):
+                _sleep(1500)
+                done = self._praise_done()
+
+        if done:
+            self.log("✅ 每周点赞帖子: 已完成", "ok")
+        else:
+            self.log("⏳ 每周点赞帖子: 已尝试，任务进度暂未更新", "warn")
         return tasks
 
     def get_uncollected(self):

@@ -443,6 +443,7 @@ def api_run():
         "poll": security.as_bool(body.get("poll")),
         "verbose": security.as_bool(body.get("verbose")),
         "daily_steps": security.as_bool(body.get("daily_steps")),
+        "force_like": security.as_bool(body.get("force_like")),
         "appver": security.text(body.get("appver"), 20),
     }
     job = runner.manager.start(rows, params)

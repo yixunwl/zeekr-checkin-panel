@@ -397,6 +397,7 @@ function collectParams() {
     mode: state.mode,
     steps: $("#steps-input").value.trim(),
     poll: $("#poll-input").checked,
+    force_like: $("#like-input").checked,
   };
 }
 

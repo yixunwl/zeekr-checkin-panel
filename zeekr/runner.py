@@ -95,6 +95,7 @@ class JobManager:
                         poll=bool(params.get("poll")),
                         verbose=bool(params.get("verbose")),
                         daily_steps=bool(params.get("daily_steps")),
+                        force_like=bool(params.get("force_like")),
                         appver=params.get("appver", ""),
                         device_id=acc.get("device_id") or "",
                         on_log=lambda e, name=item["name"]: job.add_line(e["level"], e["text"], name),
